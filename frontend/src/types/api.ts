@@ -1,5 +1,5 @@
 export interface BaseEntity {
-  _id: string;
+  id: string;
   createdAt: string;
   updatedAt: string;
 }

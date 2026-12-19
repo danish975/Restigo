@@ -1,200 +1,109 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
-import { authenticate } from '../../core/middleware/auth';
+import { authenticate, authorize } from '../../core/middleware/auth';
 import { validate } from '../../core/middleware/validate';
-import { Booking } from '../booking/booking.model';
-import { Payment } from './payment.model';
-import { bookingService } from '../booking/booking.service';
-import { NotFoundError, BadRequestError } from '../../core/errors';
-import { logger } from '../../core/utils/logger';
+import { prisma } from '../../lib/prisma';
+import { toPaymentDTO, toRefundDTO } from '../booking/booking.mapper';
+import { isUuid } from '../../core/utils/validators';
+import { paymentService } from './payment.service';
+import { refundService } from './refund.service';
+import { razorpayWebhookHandler } from './payment.webhook';
+import { BadRequestError, NotFoundError } from '../../core/errors';
 import { StatusCodes } from 'http-status-codes';
-import { v4 as uuidv4 } from 'uuid';
+import env from '../../config/environment';
 
 const router = Router();
 
-/**
- * Payment Provider Abstraction
- * Supports both Stripe and Razorpay through a unified interface.
- */
-
-interface PaymentIntent {
-  id: string;
-  clientSecret: string;
-  amount: number;
-  currency: string;
-  status: string;
-}
-
-// Abstract payment provider — easily swap implementations
-const createPaymentIntent = async (
-  provider: 'stripe' | 'razorpay',
-  amount: number,
-  currency: string,
-  metadata: Record<string, string>
-): Promise<PaymentIntent> => {
-  // In production, integrate with actual SDK:
-  // - Stripe: stripe.paymentIntents.create(...)
-  // - Razorpay: razorpay.orders.create(...)
-  //
-  // For now, return mock intent for development
-  const id = `${provider}_pi_${uuidv4().replace(/-/g, '').substring(0, 24)}`;
-  return {
-    id,
-    clientSecret: `${id}_secret_${uuidv4().replace(/-/g, '').substring(0, 16)}`,
-    amount,
-    currency,
-    status: 'requires_payment_method',
-  };
+const idempotencyKeyOf = (req: Request): string | undefined => {
+  const key = req.header('Idempotency-Key');
+  if (key === undefined) return undefined;
+  if (!/^[A-Za-z0-9_\-:.]{8,128}$/.test(key)) throw new BadRequestError('Invalid Idempotency-Key header');
+  return key;
 };
 
-const createPaymentDto = z.object({
-  bookingId: z.string(),
-  provider: z.enum(['stripe', 'razorpay']),
+const createOrderDto = z.object({ bookingId: z.string().min(1) }).strict();
+
+const verifyDto = z.object({
+  razorpay_order_id: z.string().min(1),
+  razorpay_payment_id: z.string().min(1),
+  razorpay_signature: z.string().min(1),
 });
 
-// POST /payments/create-intent — Create payment intent for a held booking
-router.post('/create-intent', authenticate, validate(createPaymentDto), async (req: Request, res: Response, next: NextFunction) => {
+const refundDto = z.object({
+  amountPaise: z.number().int().positive(),
+  note: z.string().max(500).optional(),
+}).strict();
+
+// POST /payments/webhook — Razorpay events (raw body, signature verified). Alias kept for old config.
+router.post('/webhook', razorpayWebhookHandler);
+router.post('/webhook/razorpay', razorpayWebhookHandler);
+
+// POST /payments/order — create the Razorpay order for a held booking
+router.post('/order', authenticate, validate(createOrderDto), async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { bookingId, provider } = req.body;
-    const booking = await Booking.findOne({ _id: bookingId, userId: req.user!.userId, status: 'held' });
-    if (!booking) throw new NotFoundError('Active booking hold');
+    const order = await paymentService.createOrder(req.body.bookingId, req.user!.userId, idempotencyKeyOf(req));
+    res.status(StatusCodes.CREATED).json({ success: true, data: order });
+  } catch (error) { next(error); }
+});
 
-    if (booking.holdExpiresAt && new Date() > booking.holdExpiresAt) {
-      throw new BadRequestError('Booking hold has expired');
-    }
-
-    const idempotencyKey = `pay_${bookingId}_${Date.now()}`;
-
-    // Check for existing payment
-    const existingPayment = await Payment.findOne({ bookingId, status: { $in: ['pending', 'processing'] } });
-    if (existingPayment) {
-      res.status(StatusCodes.OK).json({
-        success: true,
-        data: { paymentId: existingPayment._id, clientSecret: existingPayment.metadata?.clientSecret },
-      });
-      return;
-    }
-
-    const intent = await createPaymentIntent(
-      provider,
-      Math.round(booking.pricing.totalAmount * 100), // amount in smallest currency unit
-      booking.pricing.currency,
-      { bookingId: bookingId, userId: req.user!.userId, bookingCode: booking.bookingCode }
-    );
-
-    const payment = await Payment.create({
-      bookingId,
-      userId: req.user!.userId,
-      provider,
-      externalId: intent.id,
-      amount: booking.pricing.totalAmount,
-      currency: booking.pricing.currency,
-      status: 'pending',
-      idempotencyKey,
-      metadata: { clientSecret: intent.clientSecret },
+// POST /payments/verify — verify the Razorpay Checkout response, then confirm from provider state
+router.post('/verify', authenticate, validate(verifyDto), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const result = await paymentService.verifyCheckout(req.user!.userId, {
+      orderId: req.body.razorpay_order_id,
+      paymentId: req.body.razorpay_payment_id,
+      signature: req.body.razorpay_signature,
     });
-
-    // Update booking status
-    booking.status = 'pending_payment';
-    booking.paymentProvider = provider;
-    await booking.save();
-
-    res.status(StatusCodes.CREATED).json({
-      success: true,
-      data: { paymentId: payment._id, clientSecret: intent.clientSecret, externalId: intent.id },
-    });
+    res.status(StatusCodes.OK).json({ success: true, data: result });
   } catch (error) { next(error); }
 });
 
-// POST /payments/webhook/stripe — Stripe webhook handler
-router.post('/webhook/stripe', async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    // In production: verify webhook signature with stripe.webhooks.constructEvent
-    const event = req.body;
-    logger.info({ type: event.type }, 'Stripe webhook received');
-
-    if (event.type === 'payment_intent.succeeded') {
-      const paymentIntentId = event.data?.object?.id;
-      const payment = await Payment.findOne({ externalId: paymentIntentId });
-      if (payment && payment.status !== 'succeeded') {
-        payment.status = 'succeeded';
-        payment.webhookEvents.push({ event: event.type, receivedAt: new Date(), data: event.data?.object });
-        await payment.save();
-
-        // Confirm the booking
-        const booking = await Booking.findById(payment.bookingId);
-        if (booking && booking.status !== 'confirmed') {
-          await bookingService.confirmBooking(
-            booking._id.toString(),
-            payment.userId.toString(),
-            { provider: 'stripe', externalPaymentId: paymentIntentId }
-          );
-        }
-      }
-    }
-
-    if (event.type === 'payment_intent.payment_failed') {
-      const paymentIntentId = event.data?.object?.id;
-      const payment = await Payment.findOne({ externalId: paymentIntentId });
-      if (payment) {
-        payment.status = 'failed';
-        payment.webhookEvents.push({ event: event.type, receivedAt: new Date(), data: event.data?.object });
-        await payment.save();
-      }
-    }
-
-    res.status(200).json({ received: true });
-  } catch (error) { next(error); }
-});
-
-// POST /payments/webhook/razorpay — Razorpay webhook handler
-router.post('/webhook/razorpay', async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const event = req.body;
-    logger.info({ event: event.event }, 'Razorpay webhook received');
-
-    if (event.event === 'payment.captured') {
-      const paymentId = event.payload?.payment?.entity?.id;
-      const payment = await Payment.findOne({ externalId: paymentId });
-      if (payment && payment.status !== 'succeeded') {
-        payment.status = 'succeeded';
-        payment.webhookEvents.push({ event: event.event, receivedAt: new Date(), data: event.payload });
-        await payment.save();
-
-        const booking = await Booking.findById(payment.bookingId);
-        if (booking && booking.status !== 'confirmed') {
-          await bookingService.confirmBooking(
-            booking._id.toString(),
-            payment.userId.toString(),
-            { provider: 'razorpay', externalPaymentId: paymentId }
-          );
-        }
-      }
-    }
-
-    res.status(200).json({ received: true });
-  } catch (error) { next(error); }
-});
-
-// POST /payments/simulate-success — DEV ONLY: simulate payment success
-if (process.env.NODE_ENV !== 'production') {
+// POST /payments/simulate-success — only when ENABLE_PAYMENT_SIMULATION is on (off in production)
+if (env.ENABLE_PAYMENT_SIMULATION) {
   router.post('/simulate-success', authenticate, async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const { bookingId } = req.body;
-      const payment = await Payment.findOne({ bookingId, status: { $in: ['pending', 'processing'] } });
-      if (!payment) throw new NotFoundError('Pending payment');
-
-      payment.status = 'succeeded';
-      await payment.save();
-
-      const booking = await bookingService.confirmBooking(
-        bookingId, req.user!.userId,
-        { provider: payment.provider, externalPaymentId: payment.externalId }
-      );
-
-      res.status(StatusCodes.OK).json({ success: true, data: { booking, payment } });
+      const { bookingId } = req.body ?? {};
+      if (!isUuid(bookingId)) throw new BadRequestError('bookingId is required');
+      const result = await paymentService.simulateSuccess(req.user!.userId, bookingId);
+      res.status(StatusCodes.OK).json({ success: true, data: result });
     } catch (error) { next(error); }
   });
 }
+
+// GET /payments/:id — payment details for its customer or an admin
+router.get('/:id', authenticate, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const id = String(req.params.id);
+    if (!isUuid(id)) throw new NotFoundError('Payment');
+    const staff = req.user!.role === 'admin' || req.user!.role === 'support';
+    const payment = await prisma.payment.findFirst({ where: { id, ...(!staff && { userId: req.user!.userId }) } });
+    if (!payment) throw new NotFoundError('Payment');
+    const refunds = await prisma.refund.findMany({ where: { paymentId: payment.id }, orderBy: { createdAt: 'desc' } });
+    res.status(StatusCodes.OK).json({ success: true, data: { payment: toPaymentDTO(payment), refunds: refunds.map(toRefundDTO) } });
+  } catch (error) { next(error); }
+});
+
+// POST /payments/:id/refund — admin-initiated (partial or full) refund
+router.post('/:id/refund', authenticate, authorize('admin'), validate(refundDto), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const id = req.params.id as string;
+    if (!isUuid(id)) throw new NotFoundError('Payment');
+    const payment = await prisma.payment.findFirst({ where: { id, status: { in: ['captured', 'partially_refunded'] } } });
+    if (!payment) throw new NotFoundError('Refundable payment');
+
+    const key = idempotencyKeyOf(req);
+    if (!key) throw new BadRequestError('Idempotency-Key header is required for refunds');
+    const refund = await refundService.initiate({
+      payment,
+      amountPaise: req.body.amountPaise,
+      reason: 'admin',
+      note: req.body.note,
+      idempotencyKey: `admin:${payment.id}:${key}`,
+      actor: { userId: req.user!.userId, role: req.user!.role },
+    });
+    if (!refund) throw new BadRequestError('Nothing left to refund on this payment');
+    res.status(StatusCodes.CREATED).json({ success: true, data: { refund: toRefundDTO(refund) } });
+  } catch (error) { next(error); }
+});
 
 export default router;

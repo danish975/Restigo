@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { authAPI } from '@/lib/api';
 
 interface User {
-  _id: string;
+  id: string;
   email: string;
   firstName: string;
   lastName: string;

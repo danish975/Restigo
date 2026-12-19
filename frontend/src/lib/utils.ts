@@ -14,6 +14,35 @@ export function formatPrice(amount: number, currency: string = 'INR'): string {
   }).format(amount);
 }
 
+/** Formats integer paise (booking/payment amounts from the API) as rupees, e.g. 235882 → ₹2,358.82. */
+export function formatPaise(paise: number, currency: string = 'INR'): string {
+  return new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency,
+    minimumFractionDigits: paise % 100 === 0 ? 0 : 2,
+    maximumFractionDigits: 2,
+  }).format((paise || 0) / 100);
+}
+
+/** Formats a UTC instant as wall-clock time in the property's timezone. */
+export function formatInZone(iso: string, timeZone: string, opts: Intl.DateTimeFormatOptions): string {
+  return new Intl.DateTimeFormat('en-IN', { timeZone, ...opts }).format(new Date(iso));
+}
+
+/** Calendar date ("YYYY-MM-DD") `offsetDays` from today in `timeZone`. */
+export function zonedDateString(timeZone: string, offsetDays = 0): string {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  const [y, m, d] = today.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + offsetDays)).toISOString().slice(0, 10);
+}
+
+/** A fresh key for the Idempotency-Key header (one per user intent, reused on retries). */
+export function newIdempotencyKey(): string {
+  return typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
 export function formatDuration(minutes: number): string {
   if (minutes < 60) return `${minutes}min`;
   const hours = Math.floor(minutes / 60);

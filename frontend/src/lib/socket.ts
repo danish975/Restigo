@@ -52,13 +52,13 @@ class SocketClient {
 
   public subscribeToProperty(propertyId: string) {
     if (this.socket) {
-      this.socket.emit('subscribe:property', propertyId);
+      this.socket.emit('join:property', propertyId);
     }
   }
 
   public unsubscribeFromProperty(propertyId: string) {
     if (this.socket) {
-      this.socket.emit('unsubscribe:property', propertyId);
+      this.socket.emit('leave:property', propertyId);
     }
   }
 }

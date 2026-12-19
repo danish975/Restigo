@@ -1,11 +1,26 @@
 import type { Metadata } from "next";
-import { Inter } from "next/font/google";
+import { Alata, Radio_Canada_Big, Source_Code_Pro } from "next/font/google";
 import "./globals.css";
 import { ThemeProvider } from "@/components/providers/theme-provider";
 
-const inter = Inter({
+const alata = Alata({
   subsets: ["latin"],
-  variable: "--font-inter",
+  weight: ["400"],
+  variable: "--font-alata",
+  display: "swap",
+});
+
+const radioCanada = Radio_Canada_Big({
+  subsets: ["latin"],
+  weight: ["500", "600", "700"],
+  variable: "--font-radio-canada",
+  display: "swap",
+});
+
+const sourceCode = Source_Code_Pro({
+  subsets: ["latin"],
+  weight: ["500"],
+  variable: "--font-source-code",
   display: "swap",
 });
 
@@ -27,11 +42,11 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <body className={`${inter.variable} font-sans antialiased`}>
+      <body className={`${alata.variable} ${radioCanada.variable} ${sourceCode.variable} font-sans antialiased`}>
         <ThemeProvider
           attribute="class"
-          defaultTheme="dark"
-          enableSystem
+          defaultTheme="light"
+          enableSystem={false}
           disableTransitionOnChange
         >
           {children}

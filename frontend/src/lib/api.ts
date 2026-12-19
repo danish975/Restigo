@@ -50,44 +50,90 @@ export default api;
 
 // ─── API Functions ───
 
+/** Request body or query parameters. */
+type Payload = Record<string, unknown>;
+
 export const authAPI = {
-  register: (data: any) => api.post('/auth/register', data),
-  login: (data: any) => api.post('/auth/login', data),
+  register: (data: Payload) => api.post('/auth/register', data),
+  login: (data: Payload) => api.post('/auth/login', data),
   logout: () => api.post('/auth/logout'),
   me: () => api.get('/auth/me'),
   refreshToken: () => api.post('/auth/refresh'),
-  requestOtp: (data: any) => api.post('/auth/otp/request', data),
-  verifyOtp: (data: any) => api.post('/auth/otp/verify', data),
+  requestOtp: (data: Payload) => api.post('/auth/otp/request', data),
+  verifyOtp: (data: Payload) => api.post('/auth/otp/verify', data),
 };
 
 export const propertyAPI = {
-  list: (params?: any) => api.get('/properties', { params }),
+  list: (params?: Payload) => api.get('/properties', { params }),
   getBySlug: (slug: string) => api.get(`/properties/${slug}`),
-  create: (data: any) => api.post('/properties', data),
-  update: (id: string, data: any) => api.put(`/properties/${id}`, data),
+  create: (data: Payload) => api.post('/properties', data),
+  update: (id: string, data: Payload) => api.put(`/properties/${id}`, data),
   mine: () => api.get('/properties/provider/mine'),
 };
 
 export const searchAPI = {
-  search: (params: any) => api.get('/search', { params }),
-  searchSlots: (params: any) => api.get('/search/slots', { params }),
+  search: (params: Payload) => api.get('/search', { params }),
+  searchSlots: (params: Payload) => api.get('/search/slots', { params }),
 };
 
+/** The API's error message for a failed request, or `fallback`. */
+export function apiErrorMessage(err: unknown, fallback: string): string {
+  if (axios.isAxiosError(err)) {
+    const body = err.response?.data as { error?: { message?: string } } | undefined;
+    return body?.error?.message ?? fallback;
+  }
+  return fallback;
+}
+
+export const apiStatus = (err: unknown): number | undefined =>
+  axios.isAxiosError(err) ? err.response?.status : undefined;
+
+const idem = (key: string) => ({ headers: { 'Idempotency-Key': key } });
+
+/** A stay: one room type and a [startsAt, endsAt) interval in whole hours (ISO instants). */
+type Selection = { roomId: string; startsAt: string; endsAt: string; guests?: { adults: number; children: number } };
+
 export const bookingAPI = {
-  createHold: (data: any) => api.post('/bookings/hold', data),
-  confirm: (id: string, data: any) => api.post(`/bookings/${id}/confirm`, data),
-  cancel: (id: string, data: any) => api.post(`/bookings/${id}/cancel`, data),
-  list: (params?: any) => api.get('/bookings', { params }),
+  quote: (data: Selection) => api.post('/bookings/quote', data),
+  /** `key` identifies one reservation attempt; reuse it when retrying the same request. */
+  createHold: (data: Selection, key: string) => api.post('/bookings/hold', data, idem(key)),
+  payAtHotel: (id: string) => api.post(`/bookings/${id}/pay-at-hotel`),
+  // No confirm call: bookings are confirmed server-side from verified payment evidence.
+  cancel: (id: string, reason: string) => api.post(`/bookings/${id}/cancel`, { reason }),
+  list: (params?: { page?: number; limit?: number; status?: string }) => api.get('/bookings', { params }),
   getById: (id: string) => api.get(`/bookings/${id}`),
 };
 
 export const paymentAPI = {
-  createIntent: (data: any) => api.post('/payments/create-intent', data),
-  simulateSuccess: (data: any) => api.post('/payments/simulate-success', data),
+  createOrder: (bookingId: string, key: string) => api.post('/payments/order', { bookingId }, idem(key)),
+  verify: (data: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }) =>
+    api.post('/payments/verify', data),
+  /** Dev/demo only: available when the API runs without Razorpay keys. */
+  simulateSuccess: (bookingId: string) => api.post('/payments/simulate-success', { bookingId }),
+};
+
+export const reviewAPI = {
+  forProperty: (propertyId: string, params?: { page?: number; limit?: number }) =>
+    api.get(`/reviews/property/${propertyId}`, { params }),
+};
+
+export const hostAPI = {
+  overview: () => api.get('/host/overview'),
+  bookings: (params?: { page?: number; limit?: number; status?: string }) => api.get('/host/bookings', { params }),
+  checkIn: (id: string) => api.post(`/bookings/${id}/check-in`),
+  checkOut: (id: string) => api.post(`/bookings/${id}/check-out`),
+  noShow: (id: string) => api.post(`/bookings/${id}/no-show`),
+};
+
+export const adminAPI = {
+  overview: () => api.get('/admin/overview'),
+  pendingProperties: () => api.get('/admin/properties/pending'),
+  approveProperty: (id: string) => api.patch(`/admin/properties/${id}/approve`),
+  rejectProperty: (id: string, reason: string) => api.patch(`/admin/properties/${id}/reject`, { reason }),
+  refunds: (params?: { status?: string }) => api.get('/admin/refunds', { params }),
 };
 
 export const roomAPI = {
   getByProperty: (propertyId: string) => api.get(`/rooms/${propertyId}`),
-  create: (data: any) => api.post('/rooms', data),
-  generateSlots: (data: any) => api.post('/rooms/generate-slots', data),
+  create: (data: Payload) => api.post('/rooms', data),
 };

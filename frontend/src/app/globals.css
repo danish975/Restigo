@@ -2,34 +2,34 @@
 
 /* ─── RESTIGO Design Tokens ─── */
 :root {
-  --background: 0 0% 100%;
-  --foreground: 222 47% 11%;
+  --background: 210 33% 98%;
+  --foreground: 207 100% 8%;
   --card: 0 0% 100%;
   --card-foreground: 222 47% 11%;
   --popover: 0 0% 100%;
   --popover-foreground: 222 47% 11%;
-  --primary: 174 72% 46%;
+  --primary: 174 83% 31%;
   --primary-foreground: 0 0% 100%;
   --secondary: 220 14% 96%;
   --secondary-foreground: 222 47% 11%;
   --muted: 220 14% 96%;
   --muted-foreground: 220 9% 46%;
-  --accent: 253 63% 58%;
+  --accent: 201 98% 40%;
   --accent-foreground: 0 0% 100%;
   --destructive: 0 84% 60%;
   --destructive-foreground: 0 0% 100%;
   --border: 220 13% 91%;
   --input: 220 13% 91%;
-  --ring: 174 72% 46%;
+  --ring: 174 83% 31%;
   --radius: 0.75rem;
 
-  --gradient-start: 174 72% 46%;
-  --gradient-end: 253 63% 58%;
+  --gradient-start: 174 83% 31%;
+  --gradient-end: 201 98% 40%;
 
   /* Brand colors */
-  --brand-cyan: #22D3EE;
-  --brand-blue: #3B82F6;
-  --brand-purple: #8B5CF6;
+  --brand-cyan: #0D9488;
+  --brand-blue: #0284C7;
+  --brand-purple: #0F2942;
 }
 
 .dark {
@@ -366,4 +366,51 @@ body {
 }
 .img-zoom:hover img {
   transform: scale(1.08);
+}
+
+/* ─── Landing page (light hospitality theme) ───
+   Scoped colour tokens for the marketing homepage. Exposed as Tailwind
+   utilities: bg-lp-lime, text-lp-ink, bg-lp-sky, border-lp-line, … */
+@theme inline {
+  --color-lp-ink: #001428;
+  --color-lp-body: #43474d;
+  --color-lp-muted: #626b74;
+  --color-lp-line: #e0e2ea;
+  --color-lp-surface: #f7f9fb;
+  --color-lp-sky: #e7f2ff;
+  --color-lp-sky-deep: #d1e4ff;
+  --color-lp-lime: #0d9488;
+  --color-lp-lime-hover: #006a61;
+  --color-lp-lime-soft: #e6f7f5;
+  --font-display: var(--font-radio-canada), system-ui, sans-serif;
+}
+
+.landing {
+  color-scheme: light;
+  background: #ffffff;
+  color: var(--color-lp-ink);
+}
+.landing, body {
+  font-family: var(--font-alata), system-ui, sans-serif;
+}
+.landing h1, .landing h2, .landing h3, .landing .font-display {
+  font-family: var(--font-radio-canada), system-ui, sans-serif;
+}
+#search select {
+  font-family: var(--font-source-code), monospace;
+  font-variant-numeric: tabular-nums;
+}
+.landing ::selection {
+  background: var(--color-lp-lime);
+  color: var(--color-lp-ink);
+}
+.landing [id] {
+  scroll-margin-top: 6rem;
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .landing *, .landing *::before, .landing *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

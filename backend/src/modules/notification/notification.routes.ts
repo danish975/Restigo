@@ -1,126 +1,63 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { Notification } from './notification.model';
+import { z } from 'zod';
+import { prisma } from '../../lib/prisma';
 import { authenticate } from '../../core/middleware/auth';
 import { NotFoundError } from '../../core/errors';
+import { uuid, pageQuery, paginate } from '../../core/utils/validators';
 
+/** In-app notifications for the signed-in user (written by sendUserNotification). */
 const router = Router();
+router.use(authenticate);
 
-// ─── Get User Notifications ───
-router.get(
-  '/',
-  authenticate,
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const userId = (req as any).user.userId;
-      const page = parseInt(req.query.page as string) || 1;
-      const limit = parseInt(req.query.limit as string) || 20;
-      const unreadOnly = req.query.unread === 'true';
+// GET /notifications?unread=true
+router.get('/', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const q = pageQuery.extend({ unread: z.enum(['true', 'false']).optional() }).parse(req.query);
+    const userId = req.user!.userId;
+    const where = { userId, ...(q.unread === 'true' && { read: false }) };
+    const [notifications, total, unreadCount] = await Promise.all([
+      prisma.notification.findMany({ where, orderBy: { createdAt: 'desc' }, skip: (q.page - 1) * q.limit, take: q.limit }),
+      prisma.notification.count({ where }),
+      prisma.notification.count({ where: { userId, read: false } }),
+    ]);
+    res.json({ success: true, data: { notifications, unreadCount, pagination: paginate(q.page, q.limit, total) } });
+  } catch (error) { next(error); }
+});
 
-      const filter: any = { userId };
-      if (unreadOnly) filter.read = false;
+// PATCH /notifications/read-all
+router.patch('/read-all', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const result = await prisma.notification.updateMany({ where: { userId: req.user!.userId, read: false }, data: { read: true } });
+    res.json({ success: true, data: { modifiedCount: result.count } });
+  } catch (error) { next(error); }
+});
 
-      const [notifications, total, unreadCount] = await Promise.all([
-        Notification.find(filter)
-          .sort({ createdAt: -1 })
-          .skip((page - 1) * limit)
-          .limit(limit),
-        Notification.countDocuments(filter),
-        Notification.countDocuments({ userId, read: false }),
-      ]);
+// PATCH /notifications/:id/read
+router.patch('/:notificationId/read', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const id = uuid.parse(req.params.notificationId);
+    const result = await prisma.notification.updateMany({ where: { id, userId: req.user!.userId }, data: { read: true } });
+    if (result.count === 0) throw new NotFoundError('Notification');
+    res.json({ success: true, data: await prisma.notification.findUnique({ where: { id } }) });
+  } catch (error) { next(error); }
+});
 
-      res.json({
-        success: true,
-        data: {
-          notifications,
-          unreadCount,
-          pagination: { page, limit, total, pages: Math.ceil(total / limit) },
-        },
-      });
-    } catch (error) {
-      next(error);
-    }
-  }
-);
+// DELETE /notifications/:id
+router.delete('/:notificationId', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const id = uuid.parse(req.params.notificationId);
+    const result = await prisma.notification.deleteMany({ where: { id, userId: req.user!.userId } });
+    if (result.count === 0) throw new NotFoundError('Notification');
+    res.json({ success: true, message: 'Notification deleted' });
+  } catch (error) { next(error); }
+});
 
-// ─── Mark Single Notification as Read ───
-router.patch(
-  '/:notificationId/read',
-  authenticate,
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const userId = (req as any).user.userId;
-      const notification = await Notification.findOneAndUpdate(
-        { _id: req.params.notificationId, userId },
-        { $set: { read: true } },
-        { new: true }
-      );
-
-      if (!notification) throw new NotFoundError('Notification');
-      res.json({ success: true, data: notification });
-    } catch (error) {
-      next(error);
-    }
-  }
-);
-
-// ─── Mark All as Read ───
-router.patch(
-  '/read-all',
-  authenticate,
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const userId = (req as any).user.userId;
-      const result = await Notification.updateMany(
-        { userId, read: false },
-        { $set: { read: true } }
-      );
-
-      res.json({
-        success: true,
-        data: { modifiedCount: result.modifiedCount },
-      });
-    } catch (error) {
-      next(error);
-    }
-  }
-);
-
-// ─── Delete Notification ───
-router.delete(
-  '/:notificationId',
-  authenticate,
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const userId = (req as any).user.userId;
-      const notification = await Notification.findOneAndDelete({
-        _id: req.params.notificationId,
-        userId,
-      });
-
-      if (!notification) throw new NotFoundError('Notification');
-      res.json({ success: true, message: 'Notification deleted' });
-    } catch (error) {
-      next(error);
-    }
-  }
-);
-
-// ─── Clear All Notifications ───
-router.delete(
-  '/',
-  authenticate,
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const userId = (req as any).user.userId;
-      const result = await Notification.deleteMany({ userId });
-      res.json({
-        success: true,
-        data: { deletedCount: result.deletedCount },
-      });
-    } catch (error) {
-      next(error);
-    }
-  }
-);
+// DELETE /notifications — clear all
+router.delete('/', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const result = await prisma.notification.deleteMany({ where: { userId: req.user!.userId } });
+    res.json({ success: true, data: { deletedCount: result.count } });
+  } catch (error) { next(error); }
+});
 
 export default router;

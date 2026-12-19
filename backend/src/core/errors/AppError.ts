@@ -15,7 +15,9 @@ export class AppError extends Error {
     this.statusCode = statusCode;
     this.isOperational = isOperational;
     this.code = code;
-    Object.setPrototypeOf(this, AppError.prototype);
+    // new.target keeps the subclass prototype, so `instanceof ConflictError` etc. work
+    Object.setPrototypeOf(this, new.target.prototype);
+    this.name = new.target.name;
     Error.captureStackTrace(this, this.constructor);
   }
 }

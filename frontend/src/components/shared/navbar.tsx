@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
+import Image from "next/image";
 import { usePathname } from "next/navigation";
 import { useTheme } from "next-themes";
 import { motion, AnimatePresence } from "framer-motion";
@@ -83,12 +84,7 @@ export function Navbar() {
         <div className="flex h-16 items-center justify-between">
           {/* Logo */}
           <Link href="/" className="flex items-center gap-2.5 group">
-            <div className="relative flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#22D3EE] to-[#8B5CF6] shadow-lg shadow-[#22D3EE]/20 transition-all duration-300 group-hover:scale-110 group-hover:shadow-[#22D3EE]/30">
-              <Clock className="h-5 w-5 text-white" />
-            </div>
-            <span className="text-xl font-bold tracking-tight">
-              REST<span className="gradient-text-brand">IGO</span>
-            </span>
+            <Image src="/restigo-logo.png" alt="Restigo — Stay Smart. Stay Flexible." width={190} height={54} priority className="h-10 w-auto object-contain" />
           </Link>
 
           {/* Desktop Nav */}

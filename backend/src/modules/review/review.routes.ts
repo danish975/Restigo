@@ -1,213 +1,143 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
-import { Review } from './review.model';
-import { Booking } from '../booking/booking.model';
-import { Property } from '../property/property.model';
+import { prisma, Tx } from '../../lib/prisma';
 import { authenticate, authorize } from '../../core/middleware/auth';
 import { validate } from '../../core/middleware/validate';
 import { BadRequestError, NotFoundError, ConflictError } from '../../core/errors';
+import { isUniqueViolation } from '../../core/utils/transaction';
+import { uuid, pageQuery, paginate } from '../../core/utils/validators';
 
 const router = Router();
 
-// ─── DTOs ───
 const createReviewDto = z.object({
-  bookingId: z.string().min(1),
-  rating: z.number().min(1).max(5),
-  title: z.string().min(3).max(200),
-  comment: z.string().min(10).max(2000),
+  bookingId: uuid,
+  rating: z.number().int().min(1).max(5),
+  title: z.string().trim().min(3).max(200),
+  comment: z.string().trim().min(10).max(2000),
   images: z.array(z.string().url()).max(5).optional(),
+}).strict();
+
+const respondDto = z.object({ message: z.string().trim().min(5).max(1000) }).strict();
+
+type ReviewRow = Awaited<ReturnType<typeof prisma.review.findFirstOrThrow<{ include: { user: { select: { firstName: true; lastName: true; avatarUrl: true } } } }>>>;
+
+const toReviewDTO = (r: ReviewRow) => ({
+  id: r.id,
+  propertyId: r.propertyId,
+  bookingId: r.bookingId,
+  rating: r.rating,
+  title: r.title,
+  comment: r.comment,
+  images: r.images,
+  response: r.responseMessage ? { message: r.responseMessage, respondedAt: r.respondedAt } : undefined,
+  isVerified: r.isVerified,
+  helpful: r.helpfulCount,
+  userId: { firstName: r.user.firstName, lastName: r.user.lastName, avatar: r.user.avatarUrl },
+  createdAt: r.createdAt,
 });
 
-const respondToReviewDto = z.object({
-  message: z.string().min(5).max(1000),
-});
+const userSelect = { select: { firstName: true, lastName: true, avatarUrl: true } } as const;
 
-// ─── Create Review ───
-router.post(
-  '/',
-  authenticate,
-  validate(createReviewDto),
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const { bookingId, rating, title, comment, images } = req.body;
-      const userId = (req as any).user.userId;
+/** Recomputes a property's denormalised rating inside the same transaction as the change. */
+const refreshRating = async (tx: Tx, propertyId: string) => {
+  const stats = await tx.review.aggregate({ where: { propertyId }, _avg: { rating: true }, _count: true });
+  await tx.property.update({
+    where: { id: propertyId },
+    data: { ratingAverage: Math.round((stats._avg.rating ?? 0) * 10) / 10, ratingCount: stats._count },
+  });
+};
 
-      // Verify booking exists and belongs to user and is completed
-      const booking = await Booking.findOne({
-        _id: bookingId,
-        userId,
-        status: { $in: ['completed', 'checked_in', 'confirmed'] },
-      });
+// POST /reviews — only the guest of a completed stay, once per booking
+router.post('/', authenticate, validate(createReviewDto), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const input = req.body as z.infer<typeof createReviewDto>;
+    const booking = await prisma.booking.findFirst({ where: { id: input.bookingId, userId: req.user!.userId, status: 'completed' } });
+    if (!booking) throw new BadRequestError('You can only review your completed stays');
 
-      if (!booking) {
-        throw new BadRequestError('You can only review completed bookings');
-      }
-
-      // Check if already reviewed
-      const existing = await Review.findOne({
-        userId,
-        propertyId: booking.propertyId,
-      });
-
-      if (existing) {
-        throw new ConflictError('You have already reviewed this property');
-      }
-
-      const review = await Review.create({
-        userId,
-        propertyId: booking.propertyId,
-        bookingId,
-        rating,
-        title,
-        comment,
-        images: images || [],
-        isVerified: true, // Verified since we checked the booking
-      });
-
-      // Update property average rating
-      const stats = await Review.aggregate([
-        { $match: { propertyId: booking.propertyId } },
-        { $group: { _id: null, avgRating: { $avg: '$rating' }, count: { $sum: 1 } } },
-      ]);
-
-      if (stats.length > 0) {
-        await Property.findByIdAndUpdate(booking.propertyId, {
-          'rating.average': Math.round(stats[0].avgRating * 10) / 10,
-          'rating.count': stats[0].count,
-        });
-      }
-
-      res.status(201).json({ success: true, data: review });
-    } catch (error) {
-      next(error);
-    }
-  }
-);
-
-// ─── Get Reviews for Property ───
-router.get(
-  '/property/:propertyId',
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const { propertyId } = req.params;
-      const page = parseInt(req.query.page as string) || 1;
-      const limit = parseInt(req.query.limit as string) || 10;
-      const sort = (req.query.sort as string) || '-createdAt';
-
-      const [reviews, total] = await Promise.all([
-        Review.find({ propertyId })
-          .populate('userId', 'firstName lastName avatar')
-          .sort(sort)
-          .skip((page - 1) * limit)
-          .limit(limit),
-        Review.countDocuments({ propertyId }),
-      ]);
-
-      // Rating distribution
-      const distribution = await Review.aggregate([
-        { $match: { propertyId: new (require('mongoose').Types.ObjectId)(propertyId) } },
-        { $group: { _id: '$rating', count: { $sum: 1 } } },
-        { $sort: { _id: -1 } },
-      ]);
-
-      res.json({
-        success: true,
+    const review = await prisma.$transaction(async (tx) => {
+      const created = await tx.review.create({
         data: {
-          reviews,
-          distribution,
-          pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+          bookingId: booking.id, userId: booking.userId, propertyId: booking.propertyId,
+          rating: input.rating, title: input.title, comment: input.comment, images: input.images ?? [],
         },
+        include: { user: userSelect },
       });
-    } catch (error) {
-      next(error);
-    }
+      await refreshRating(tx, booking.propertyId);
+      return created;
+    });
+    res.status(201).json({ success: true, data: toReviewDTO(review) });
+  } catch (error) {
+    if (isUniqueViolation(error)) return next(new ConflictError('You have already reviewed this stay'));
+    next(error);
   }
-);
+});
 
-// ─── Provider: Respond to Review ───
-router.patch(
-  '/:reviewId/respond',
-  authenticate,
-  authorize('provider', 'admin'),
-  validate(respondToReviewDto),
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const review = await Review.findById(req.params.reviewId);
-      if (!review) throw new NotFoundError('Review');
+// GET /reviews/property/:propertyId — public, with rating distribution
+router.get('/property/:propertyId', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const propertyId = uuid.parse(req.params.propertyId);
+    const q = pageQuery.extend({ sort: z.enum(['-createdAt', 'createdAt', '-rating', 'rating', '-helpful']).default('-createdAt') }).parse(req.query);
+    const orderBy = {
+      '-createdAt': { createdAt: 'desc' as const }, createdAt: { createdAt: 'asc' as const },
+      '-rating': { rating: 'desc' as const }, rating: { rating: 'asc' as const }, '-helpful': { helpfulCount: 'desc' as const },
+    }[q.sort];
 
-      // Verify provider owns the property
-      const property = await Property.findOne({
-        _id: review.propertyId,
-        providerId: (req as any).user.userId,
-      });
+    const [reviews, total, distribution] = await Promise.all([
+      prisma.review.findMany({ where: { propertyId }, include: { user: userSelect }, orderBy, skip: (q.page - 1) * q.limit, take: q.limit }),
+      prisma.review.count({ where: { propertyId } }),
+      prisma.review.groupBy({ by: ['rating'], where: { propertyId }, _count: true, orderBy: { rating: 'desc' } }),
+    ]);
+    res.json({
+      success: true,
+      data: {
+        reviews: reviews.map(toReviewDTO),
+        distribution: distribution.map((d) => ({ _id: d.rating, rating: d.rating, count: d._count })),
+        pagination: paginate(q.page, q.limit, total),
+      },
+    });
+  } catch (error) { next(error); }
+});
 
-      if (!property && (req as any).user.role !== 'admin') {
-        throw new BadRequestError('You can only respond to reviews on your properties');
-      }
+// PATCH /reviews/:reviewId/respond — host of the reviewed property (or admin)
+router.patch('/:reviewId/respond', authenticate, authorize('provider', 'admin'), validate(respondDto), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const reviewId = uuid.parse(req.params.reviewId);
+    const review = await prisma.review.findFirst({
+      where: { id: reviewId, ...(req.user!.role !== 'admin' && { property: { hostId: req.user!.userId } }) },
+    });
+    if (!review) throw new NotFoundError('Review');
+    const updated = await prisma.review.update({
+      where: { id: review.id },
+      data: { responseMessage: req.body.message, respondedAt: new Date() },
+      include: { user: userSelect },
+    });
+    res.json({ success: true, data: toReviewDTO(updated) });
+  } catch (error) { next(error); }
+});
 
-      review.response = {
-        message: req.body.message,
-        respondedAt: new Date(),
-      };
-      await review.save();
+// POST /reviews/:reviewId/helpful
+router.post('/:reviewId/helpful', authenticate, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const reviewId = uuid.parse(req.params.reviewId);
+    const review = await prisma.review.update({ where: { id: reviewId }, data: { helpfulCount: { increment: 1 } } });
+    res.json({ success: true, data: { helpful: review.helpfulCount } });
+  } catch (error) { next(error); }
+});
 
-      res.json({ success: true, data: review });
-    } catch (error) {
-      next(error);
-    }
-  }
-);
-
-// ─── Mark Review Helpful ───
-router.post(
-  '/:reviewId/helpful',
-  authenticate,
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const review = await Review.findByIdAndUpdate(
-        req.params.reviewId,
-        { $inc: { helpful: 1 } },
-        { new: true }
-      );
-      if (!review) throw new NotFoundError('Review');
-      res.json({ success: true, data: { helpful: review.helpful } });
-    } catch (error) {
-      next(error);
-    }
-  }
-);
-
-// ─── Delete Review (User or Admin) ───
-router.delete(
-  '/:reviewId',
-  authenticate,
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const userId = (req as any).user.userId;
-      const role = (req as any).user.role;
-
-      const filter: any = { _id: req.params.reviewId };
-      if (role !== 'admin') filter.userId = userId;
-
-      const review = await Review.findOneAndDelete(filter);
-      if (!review) throw new NotFoundError('Review');
-
-      // Recalculate property rating
-      const stats = await Review.aggregate([
-        { $match: { propertyId: review.propertyId } },
-        { $group: { _id: null, avgRating: { $avg: '$rating' }, count: { $sum: 1 } } },
-      ]);
-
-      await Property.findByIdAndUpdate(review.propertyId, {
-        'rating.average': stats.length > 0 ? Math.round(stats[0].avgRating * 10) / 10 : 0,
-        'rating.count': stats.length > 0 ? stats[0].count : 0,
-      });
-
-      res.json({ success: true, message: 'Review deleted' });
-    } catch (error) {
-      next(error);
-    }
-  }
-);
+// DELETE /reviews/:reviewId — author or admin
+router.delete('/:reviewId', authenticate, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const reviewId = uuid.parse(req.params.reviewId);
+    const review = await prisma.review.findFirst({
+      where: { id: reviewId, ...(req.user!.role !== 'admin' && { userId: req.user!.userId }) },
+    });
+    if (!review) throw new NotFoundError('Review');
+    await prisma.$transaction(async (tx) => {
+      await tx.review.delete({ where: { id: review.id } });
+      await refreshRating(tx, review.propertyId);
+    });
+    res.json({ success: true, message: 'Review deleted' });
+  } catch (error) { next(error); }
+});
 
 export default router;

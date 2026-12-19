@@ -1,70 +1,109 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
-import { bookingService } from './booking.service';
-import { authenticate } from '../../core/middleware/auth';
+import { bookingService, HostAction, HoldInput } from './booking.service';
+import { authenticate, authorize } from '../../core/middleware/auth';
 import { validate } from '../../core/middleware/validate';
+import { BadRequestError } from '../../core/errors';
+import { uuid } from '../../core/utils/validators';
 import { StatusCodes } from 'http-status-codes';
 
 const router = Router();
 
-const createHoldDto = z.object({
-  slotIds: z.array(z.string()).min(1, 'At least one slot required'),
+const BOOKING_STATUSES = ['held', 'pending_payment', 'confirmed', 'checked_in', 'completed', 'cancelled', 'expired', 'no_show'] as const;
+
+/** A stay: one room type, a [startsAt, endsAt) interval in whole hours (ISO-8601 instants). */
+const stayDto = z.object({
+  roomId: uuid, // room type id, as listed under `rooms` on GET /properties/:slug
+  startsAt: z.coerce.date(),
+  endsAt: z.coerce.date(),
   guests: z.object({
-    adults: z.number().int().min(1).default(1),
-    children: z.number().int().min(0).default(0),
+    adults: z.number().int().min(1).max(20).default(1),
+    children: z.number().int().min(0).max(20).default(0),
   }).default({ adults: 1, children: 0 }),
+}).strict();
+
+const toHoldInput = (body: z.infer<typeof stayDto>): HoldInput => ({
+  roomTypeId: body.roomId, startsAt: body.startsAt, endsAt: body.endsAt, guests: body.guests,
 });
 
-const confirmBookingDto = z.object({
-  provider: z.enum(['stripe', 'razorpay']),
-  externalPaymentId: z.string().min(1),
+const cancelDto = z.object({ reason: z.string().trim().min(1).max(500) }).strict();
+
+const listQuery = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(10),
+  status: z.enum(BOOKING_STATUSES).optional(),
 });
 
-const cancelBookingDto = z.object({
-  reason: z.string().min(1).max(500),
-});
+const idempotencyKeyOf = (req: Request): string | undefined => {
+  const key = req.header('Idempotency-Key');
+  if (key === undefined) return undefined;
+  if (!/^[A-Za-z0-9_\-:.]{8,128}$/.test(key)) throw new BadRequestError('Invalid Idempotency-Key header');
+  return key;
+};
 
-// POST /bookings/hold — Create temporary reservation hold
-router.post('/hold', authenticate, validate(createHoldDto), async (req: Request, res: Response, next: NextFunction) => {
+const actorOf = (req: Request) => ({ userId: req.user!.userId, role: req.user!.role });
+
+// POST /bookings/quote — server-side price + availability for a stay (reserves nothing)
+router.post('/quote', validate(stayDto), async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const result = await bookingService.createHold(req.user!.userId, req.body.slotIds, req.body.guests);
-    res.status(StatusCodes.CREATED).json({ success: true, data: result });
+    const quote = await bookingService.quote(toHoldInput(req.body));
+    res.status(StatusCodes.OK).json({ success: true, data: quote });
   } catch (error) { next(error); }
 });
 
-// POST /bookings/:id/confirm — Confirm booking after payment
-router.post('/:id/confirm', authenticate, validate(confirmBookingDto), async (req: Request, res: Response, next: NextFunction) => {
+// POST /bookings/hold — hold a physical unit for HOLD_DURATION_MINUTES. Send an Idempotency-Key.
+router.post('/hold', authenticate, validate(stayDto), async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const booking = await bookingService.confirmBooking(req.params.id as string, req.user!.userId, req.body);
+    const result = await bookingService.createHold(req.user!.userId, toHoldInput(req.body), idempotencyKeyOf(req));
+    res.status(result.replayed ? StatusCodes.OK : StatusCodes.CREATED).json({ success: true, data: result });
+  } catch (error) { next(error); }
+});
+
+// POST /bookings/:id/pay-at-hotel — confirm an active hold for settlement at the property.
+router.post('/:id/pay-at-hotel', authenticate, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const booking = await bookingService.confirmPayAtHotel(String(req.params.id), req.user!.userId);
     res.status(StatusCodes.OK).json({ success: true, data: { booking } });
   } catch (error) { next(error); }
 });
 
-// POST /bookings/:id/cancel — Cancel booking
-router.post('/:id/cancel', authenticate, validate(cancelBookingDto), async (req: Request, res: Response, next: NextFunction) => {
+// GET /bookings and GET /bookings/me — the customer's bookings
+const listMine = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const booking = await bookingService.cancelBooking(req.params.id as string, req.user!.userId, req.body.reason);
-    res.status(StatusCodes.OK).json({ success: true, data: { booking } });
+    const q = listQuery.parse(req.query);
+    const result = await bookingService.getUserBookings(req.user!.userId, q.page, q.limit, q.status);
+    res.status(StatusCodes.OK).json({ success: true, data: result });
   } catch (error) { next(error); }
-});
+};
+router.get('/', authenticate, listMine);
+router.get('/me', authenticate, listMine);
 
-// GET /bookings — Get user's bookings
-router.get('/', authenticate, async (req: Request, res: Response, next: NextFunction) => {
+// GET /bookings/:id — customer, owning host, admin or support
+router.get('/:id', authenticate, async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const page = parseInt(req.query.page as string) || 1;
-    const limit = parseInt(req.query.limit as string) || 10;
-    const status = typeof req.query.status === 'string' ? req.query.status : undefined;
-    const result = await bookingService.getUserBookings(req.user!.userId, page, limit, status);
+    const result = await bookingService.getBookingForActor(String(req.params.id), actorOf(req));
     res.status(StatusCodes.OK).json({ success: true, data: result });
   } catch (error) { next(error); }
 });
 
-// GET /bookings/:id — Get booking details
-router.get('/:id', authenticate, async (req: Request, res: Response, next: NextFunction) => {
+// POST /bookings/:id/cancel — customer (own booking) or admin; refund follows the property policy
+router.post('/:id/cancel', authenticate, validate(cancelDto), async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const booking = await bookingService.getBookingById(req.params.id as string, req.user!.userId);
-    res.status(StatusCodes.OK).json({ success: true, data: { booking } });
+    const result = await bookingService.cancelBooking(String(req.params.id), actorOf(req), req.body.reason);
+    res.status(StatusCodes.OK).json({ success: true, data: result });
   } catch (error) { next(error); }
 });
+
+// POST /bookings/:id/check-in | check-out | no-show — property owner or admin
+const hostAction = (action: HostAction) =>
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const booking = await bookingService.hostTransition(String(req.params.id), actorOf(req), action);
+      res.status(StatusCodes.OK).json({ success: true, data: { booking } });
+    } catch (error) { next(error); }
+  };
+router.post('/:id/check-in', authenticate, authorize('provider', 'admin'), hostAction('check_in'));
+router.post('/:id/check-out', authenticate, authorize('provider', 'admin'), hostAction('check_out'));
+router.post('/:id/no-show', authenticate, authorize('provider', 'admin'), hostAction('no_show'));
 
 export default router;

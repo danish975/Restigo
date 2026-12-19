@@ -1,32 +1,25 @@
 import { Worker, Job } from 'bullmq';
+import { getQueueConnection } from '../../config/bull';
 import { logger } from '../../core/utils/logger';
-import env from '../../config/environment';
 
-const redisConnection = {
-  host: env.REDIS_HOST,
-  port: env.REDIS_PORT,
-  password: env.REDIS_PASSWORD || undefined,
-};
+/** Processes the 'notifications' queue (same name as the queue in config/bull.ts). */
+export const startNotificationWorker = (): Worker => {
+  const worker = new Worker(
+    'notifications',
+    async (job: Job) => {
+      logger.info({ type: job.name, data: job.data }, 'Processing notification job');
 
-export const notificationWorker = new Worker(
-  'notification',
-  async (job: Job) => {
-    logger.info({ type: job.name, data: job.data }, 'Processing notification job');
-
-    try {
-      // In a real scenario, integrate with SendGrid, Twilio, etc. here.
-      // Mock processing for now.
-      await new Promise(resolve => setTimeout(resolve, 500));
+      // Email/SMS delivery is not implemented yet; integrate Resend/Twilio here.
+      await new Promise((resolve) => setTimeout(resolve, 500));
       logger.info('Notification processed successfully');
       return { status: 'delivered' };
-    } catch (error) {
-      logger.error({ error, jobId: job.id }, 'Notification job failed');
-      throw error;
-    }
-  },
-  { connection: redisConnection, concurrency: 20 }
-);
+    },
+    { connection: getQueueConnection(), concurrency: 20 }
+  );
 
-notificationWorker.on('failed', (job, err) => {
-  logger.error({ jobId: job?.id, error: err }, 'Notification worker job failed');
-});
+  worker.on('failed', (job, err) => {
+    logger.error({ jobId: job?.id, err }, 'Notification worker job failed');
+  });
+
+  return worker;
+};

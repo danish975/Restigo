@@ -1,31 +1,29 @@
-version: '3.9'
-
 services:
-  # MongoDB Replica Set (required for transactions)
-  mongo1:
-    image: mongo:7
-    container_name: restigo-mongo1
-    command: mongod --replSet rs0 --bind_ip_all --port 27017
+  postgres:
+    image: postgres:16-alpine
+    container_name: restigo-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-restigo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-restigo_local_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-restigo}
     ports:
-      - "27017:27017"
+      - "5432:5432"
     volumes:
-      - mongo1_data:/data/db
+      - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: echo "try { rs.status() } catch(e) { rs.initiate({_id:'rs0',members:[{_id:0,host:'mongo1:27017'}]}) }" | mongosh --port 27017 --quiet
-      interval: 10s
-      timeout: 10s
-      retries: 5
-      start_period: 20s
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     networks:
       - restigo-network
 
-  # Redis
   redis:
     image: redis:7-alpine
     container_name: restigo-redis
     ports:
       - "6379:6379"
-    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+    command: redis-server --maxmemory 256mb --maxmemory-policy noeviction
     volumes:
       - redis_data:/data
     healthcheck:
@@ -36,33 +34,67 @@ services:
     networks:
       - restigo-network
 
-  # Backend API
+  # Applies Prisma migrations, then exits; the API waits for it.
+  migrate:
+    build:
+      context: ./backend
+      target: migrate
+    environment:
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-restigo}:${POSTGRES_PASSWORD:-restigo_local_dev}@postgres:5432/${POSTGRES_DB:-restigo}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - restigo-network
+
   backend:
     build:
       context: ./backend
-      dockerfile: Dockerfile
+      target: development
     container_name: restigo-backend
     ports:
       - "5000:5000"
     environment:
       - NODE_ENV=development
       - PORT=5000
-      - MONGODB_URI=mongodb://mongo1:27017/restigo?replicaSet=rs0
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-restigo}:${POSTGRES_PASSWORD:-restigo_local_dev}@postgres:5432/${POSTGRES_DB:-restigo}
       - REDIS_HOST=redis
       - REDIS_PORT=6379
       - FRONTEND_URL=http://localhost:3000
+      - RUN_WORKERS=true
     depends_on:
-      mongo1:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
     volumes:
       - ./backend/src:/app/src
+      - ./backend/prisma:/app/prisma
       - /app/node_modules
     networks:
       - restigo-network
 
-  # ML Pricing Service
+  # Optional separate worker process (set RUN_WORKERS=false on backend when using it):
+  #   docker compose --profile worker up
+  worker:
+    profiles: ["worker"]
+    build:
+      context: ./backend
+      target: development
+    command: ["npm", "run", "dev:worker"]
+    environment:
+      - NODE_ENV=development
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-restigo}:${POSTGRES_PASSWORD:-restigo_local_dev}@postgres:5432/${POSTGRES_DB:-restigo}
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    networks:
+      - restigo-network
+
   ml-service:
     build:
       context: ./ml-service
@@ -73,15 +105,13 @@ services:
     environment:
       - REDIS_HOST=redis
       - REDIS_PORT=6379
-      - MONGODB_URI=mongodb://mongo1:27017/restigo?replicaSet=rs0
     depends_on:
       - redis
-      - mongo1
     networks:
       - restigo-network
 
 volumes:
-  mongo1_data:
+  postgres_data:
   redis_data:
 
 networks:

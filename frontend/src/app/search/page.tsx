@@ -250,24 +250,24 @@ function SearchContent() {
             <AnimatePresence mode="popLayout">
               {properties.map((property, i) => (
                 <motion.div
-                  key={property._id}
+                  key={property.id}
                   initial={{ opacity: 0, y: 20 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, scale: 0.95 }}
                   transition={{ delay: Math.min(i * 0.04, 0.4), duration: 0.4 }}
                   layout
                 >
-                  <Link href={`/property/${property.slug}`} className="group block" id={`property-${property._id}`}>
+                  <Link href={`/property/${property.slug}`} className="group block" id={`property-${property.id}`}>
                     <div className="rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] overflow-hidden transition-all duration-300 hover:border-[hsl(var(--primary)/0.4)] hover:shadow-xl hover:shadow-[hsl(var(--primary))/0.08] hover:-translate-y-1">
                       {/* ─── Hero Image ─── */}
                       <div className="relative h-52 bg-gradient-to-br from-[hsl(var(--secondary))] to-[hsl(var(--muted))] overflow-hidden">
-                        {property.images?.[0] && !imgErrors.has(property._id) ? (
+                        {property.images?.[0] && !imgErrors.has(property.id) ? (
                           <img
                             src={property.images[0]}
                             alt={property.name}
                             className="absolute inset-0 w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                             loading="lazy"
-                            onError={() => handleImageError(property._id)}
+                            onError={() => handleImageError(property.id)}
                           />
                         ) : (
                           <div className="absolute inset-0 flex items-center justify-center">
@@ -361,10 +361,10 @@ function SearchContent() {
                         </div>
 
                         {/* Book Now CTA */}
-                        <button className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[hsl(174,72%,46%)] to-[hsl(174,72%,40%)] text-white text-sm font-semibold shadow-md shadow-[hsl(174,72%,46%)]/15 hover:shadow-lg hover:shadow-[hsl(174,72%,46%)]/25 transition-all duration-300 flex items-center justify-center gap-2 group-hover:from-[hsl(174,72%,50%)] group-hover:to-[hsl(174,72%,44%)]">
+                        <div className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[hsl(174,72%,46%)] to-[hsl(174,72%,40%)] text-white text-sm font-semibold shadow-md shadow-[hsl(174,72%,46%)]/15 group-hover:shadow-lg group-hover:shadow-[hsl(174,72%,46%)]/25 transition-all duration-300 flex items-center justify-center gap-2 group-hover:from-[hsl(174,72%,50%)] group-hover:to-[hsl(174,72%,44%)]">
                           Book Now
                           <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
-                        </button>
+                        </div>
                       </div>
                     </div>
                   </Link>

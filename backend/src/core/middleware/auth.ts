@@ -3,10 +3,13 @@ import jwt from 'jsonwebtoken';
 import { UnauthorizedError, ForbiddenError } from '../errors';
 import env from '../../config/environment';
 
+/** user = customer, provider = host, support = limited read-only staff access. */
+export type Role = 'user' | 'provider' | 'admin' | 'support';
+
 export interface AuthPayload {
   userId: string;
   email: string;
-  role: 'user' | 'provider' | 'admin';
+  role: Role;
 }
 
 
@@ -61,7 +64,7 @@ export const optionalAuth = (req: Request, _res: Response, next: NextFunction): 
  * Middleware factory: Restricts access to specific roles.
  * Must be used AFTER `authenticate`.
  */
-export const authorize = (...roles: Array<'user' | 'provider' | 'admin'>) => {
+export const authorize = (...roles: Role[]) => {
   return (req: Request, _res: Response, next: NextFunction): void => {
     if (!req.user) {
       next(new UnauthorizedError('Authentication required'));

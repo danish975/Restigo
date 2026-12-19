@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { motion } from "framer-motion";
-import { LayoutDashboard, Calendar, Settings, PieChart, Users, Building, LogOut } from "lucide-react";
+import { LayoutDashboard, Calendar, Settings, LogOut } from "lucide-react";
 import { Navbar } from "@/components/shared/navbar";
 import { useAuthStore } from "@/stores/auth-store";
 
@@ -13,16 +13,12 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   const getLinks = () => {
     if (user?.role === "admin") {
-      return [
-        { name: "Overview", href: "/dashboard/admin", icon: LayoutDashboard },
-        { name: "Providers", href: "/dashboard/admin/providers", icon: Users },
-      ];
+      return [{ name: "Overview", href: "/dashboard/admin", icon: LayoutDashboard }];
     }
     if (user?.role === "provider") {
       return [
-        { name: "Overview", href: "/dashboard/provider", icon: LayoutDashboard },
-        { name: "Properties", href: "/dashboard/provider/properties", icon: Building },
-        { name: "Earnings", href: "/dashboard/provider/earnings", icon: PieChart },
+        { name: "Reservations", href: "/dashboard/provider", icon: LayoutDashboard },
+        { name: "My Trips", href: "/dashboard/bookings", icon: Calendar },
       ];
     }
     return [
